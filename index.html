@@ -8,672 +8,458 @@
     html, body {
       margin: 0;
       height: 100%;
-      background: #0c0c0e;
-      color: #f2f2f4;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      background: #070708;
       overflow: hidden;
       touch-action: none;
       user-select: none;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      color: rgba(255, 255, 255, 0.72);
     }
-    canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
-    .hint {
+    canvas { display: block; width: 100%; height: 100%; }
+    .hint, .count {
       position: fixed;
-      left: 0; right: 0; bottom: 24px;
-      text-align: center;
-      pointer-events: none;
-      font-size: 13px;
-      font-weight: 400;
-      letter-spacing: 0.01em;
-      color: rgba(242, 242, 244, 0.62);
-    }
-    .shots {
-      position: fixed;
-      left: 28px; top: 22px;
       pointer-events: none;
       font-size: 13px;
       font-weight: 500;
-      letter-spacing: 0.04em;
-      color: rgba(242, 242, 244, 0.5);
+      letter-spacing: -0.01em;
     }
+    .hint { left: 0; right: 0; bottom: 28px; text-align: center; }
+    .count { top: 22px; left: 28px; color: rgba(255, 255, 255, 0.45); }
   </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
 </head>
 <body>
-  <canvas id="c"></canvas>
-  <div class="shots" id="shots"></div>
-  <div class="hint" id="hint">Pull back. Let go. Watch it break, then finish it.</div>
-  <script>
-    const canvas = document.getElementById("c");
-    const ctx = canvas.getContext("2d", { alpha: false });
-    const hintEl = document.getElementById("hint");
-    const shotsEl = document.getElementById("shots");
+  <div class="count" id="count">4</div>
+  <div class="hint" id="hint">Pull back, then release.</div>
+  <script type="module">
+    import * as THREE from "three";
+    import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
-    const GRAV = 1400;
-    const SCALE = 7.1;
-    const MIN_PULL = 26;
-    const MAX_PULL = 150;
     const SHOTS = 4;
+    const countEl = document.getElementById("count");
+    const hintEl = document.getElementById("hint");
 
-    let w = 0, h = 0, dpr = 1;
-    let sling = { x: 0, y: 0 };
-    let frame = { x0: 0, y0: 0, x1: 0, y1: 0 };
-    let pieces = [];
-    let bonds = [];
-    let cracks = [];
-    let pull = null;
-    let ball = null;
-    let phase = "ready";
-    let left = SHOTS;
-    let clock = 0;
-    let slow = 0;
-    let focus = null;
-    let cam = { x: 0, y: 0, z: 1 };
-    let built = false;
-    let table = 0;
-    let dust = [];
-    let plaster = null;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
 
-    function resize() {
-      dpr = Math.min(devicePixelRatio || 1, 2);
-      w = innerWidth;
-      h = innerHeight;
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      sling.x = Math.max(110, w * 0.16);
-      table = h * 0.76;
-      sling.y = table - 86;
-      if (!plaster) plaster = makePlaster();
-      if (!built) build();
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#070708");
+    scene.fog = new THREE.Fog("#070708", 6.5, 14);
+
+    const camera = new THREE.PerspectiveCamera(27, innerWidth / innerHeight, 0.05, 40);
+    const home = new THREE.Vector3(-0.55, 0.08, 6.1);
+    const look = new THREE.Vector3(0.05, 0.02, 0);
+    camera.position.copy(home);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    envScene.add(new THREE.Mesh(
+      new THREE.SphereGeometry(8, 24, 16),
+      new THREE.MeshBasicMaterial({ color: "#10141c", side: THREE.BackSide })
+    ));
+    const windowLight = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.2, 4.4),
+      new THREE.MeshBasicMaterial({ color: "#fffaf4" })
+    );
+    windowLight.position.set(-2.2, 1.8, 2.4);
+    windowLight.lookAt(0, 0, 0);
+    envScene.add(windowLight);
+    scene.environment = pmrem.fromScene(envScene, 0.01).texture;
+
+    const key = new THREE.DirectionalLight("#fff6ea", 2.4);
+    key.position.set(-3.2, 4.4, 3.2);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.near = 0.5;
+    key.shadow.camera.far = 16;
+    key.shadow.camera.left = -3;
+    key.shadow.camera.right = 3;
+    key.shadow.camera.top = 3;
+    key.shadow.camera.bottom = -3;
+    key.shadow.bias = -0.0004;
+    scene.add(key);
+    scene.add(new THREE.AmbientLight("#9eb0c4", 0.15));
+
+    const backdropCanvas = document.createElement("canvas");
+    backdropCanvas.width = 1024;
+    backdropCanvas.height = 1024;
+    {
+      const g = backdropCanvas.getContext("2d");
+      g.fillStyle = "#141820";
+      g.fillRect(0, 0, 1024, 1024);
+      const grd = g.createRadialGradient(300, 220, 10, 480, 520, 700);
+      grd.addColorStop(0, "#fffaf3");
+      grd.addColorStop(0.16, "#d5e2f0");
+      grd.addColorStop(0.4, "#3d5168");
+      grd.addColorStop(1, "#10141c");
+      g.fillStyle = grd;
+      g.fillRect(0, 0, 1024, 1024);
+      g.fillStyle = "rgba(255,255,255,0.9)";
+      g.fillRect(80, 70, 180, 280);
     }
+    const backdrop = new THREE.Mesh(
+      new THREE.PlaneGeometry(16, 9),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(backdropCanvas) })
+    );
+    backdrop.position.set(0.2, 0.35, -2.4);
+    scene.add(backdrop);
 
-    function makePlaster() {
-      const c = document.createElement("canvas");
-      c.width = 640;
-      c.height = 640;
-      const g = c.getContext("2d");
-      g.fillStyle = "#d2c2ae";
-      g.fillRect(0, 0, 640, 640);
-      for (let i = 0; i < 140; i++) {
-        const a = 0.03 + Math.random() * 0.06;
-        g.fillStyle = "rgba(70, 52, 36, " + a + ")";
-        g.beginPath();
-        g.ellipse(
-          Math.random() * 640,
-          Math.random() * 640,
-          40 + Math.random() * 120,
-          24 + Math.random() * 70,
-          Math.random() * Math.PI,
-          0,
-          Math.PI * 2
-        );
-        g.fill();
+    const soft = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.4, 3.2),
+      new THREE.MeshBasicMaterial({ color: "#fff4e6" })
+    );
+    soft.position.set(-2.4, 1.6, 1.2);
+    soft.lookAt(0, 0.2, 0);
+    scene.add(soft);
+
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(7.5, 80),
+      new THREE.MeshPhysicalMaterial({
+        color: "#121316",
+        metalness: 0.85,
+        roughness: 0.18,
+        clearcoat: 1,
+        clearcoatRoughness: 0.25
+      })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -1.05;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: "#ffffff",
+      metalness: 0,
+      roughness: 0,
+      transmission: 1,
+      thickness: 0.12,
+      ior: 1.5,
+      attenuationColor: new THREE.Color("#d5e7f2"),
+      attenuationDistance: 1.1,
+      clearcoat: 1,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 1.35,
+      specularIntensity: 1
+    });
+
+    const frameMat = new THREE.MeshPhysicalMaterial({
+      color: "#0a0a0c",
+      metalness: 0.9,
+      roughness: 0.28,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.4
+    });
+
+    const pane = new THREE.Group();
+    scene.add(pane);
+    const shards = [];
+
+    function addFrame() {
+      const w = 1.28, h = 1.92, t = 0.045, d = 0.04;
+      const parts = [
+        [w + t * 2, t, d, 0, h / 2 + t / 2, 0],
+        [w + t * 2, t, d, 0, -h / 2 - t / 2, 0],
+        [t, h, d, -w / 2 - t / 2, 0, 0],
+        [t, h, d, w / 2 + t / 2, 0, 0]
+      ];
+      for (const [bw, bh, bd, x, y, z] of parts) {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), frameMat);
+        m.position.set(x, y, z);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        pane.add(m);
       }
-      return c;
     }
 
-    function build() {
-      built = true;
-      pieces = [];
-      bonds = [];
-      cracks = [];
-      const cols = 12, rows = 16;
-      frame.x0 = w * 0.40;
-      frame.y0 = h * 0.16;
-      frame.x1 = Math.min(w * 0.78, frame.x0 + 460);
-      frame.y1 = h * 0.78;
+    function buildShards() {
+      const cols = 10, rows = 16;
+      const W = 1.22, H = 1.86;
       const pts = [];
-      const cw = frame.x1 - frame.x0;
-      const ch = frame.y1 - frame.y0;
       for (let j = 0; j <= rows; j++) {
         for (let i = 0; i <= cols; i++) {
           const edge = i === 0 || j === 0 || i === cols || j === rows;
-          const jx = edge ? 0 : (Math.random() - 0.5) * (cw / cols) * 0.55;
-          const jy = edge ? 0 : (Math.random() - 0.5) * (ch / rows) * 0.55;
+          const jx = edge ? 0 : (Math.random() - 0.5) * (W / cols) * 0.7;
+          const jy = edge ? 0 : (Math.random() - 0.5) * (H / rows) * 0.7;
           pts.push({
-            x: frame.x0 + cw * (i / cols) + jx,
-            y: frame.y0 + ch * (j / rows) + jy
+            x: -W / 2 + (W * i) / cols + jx,
+            y: -H / 2 + (H * j) / rows + jy
           });
         }
       }
-      const id = (i, j) => j * (cols + 1) + i;
-      const byKey = new Map();
-      function add(a, b, c) {
-        const ids = [a, b, c];
-        const wv = ids.map((n) => ({ x: pts[n].x, y: pts[n].y }));
-        const cx = (wv[0].x + wv[1].x + wv[2].x) / 3;
-        const cy = (wv[0].y + wv[1].y + wv[2].y) / 3;
-        const edge = wv.some((p) =>
-          p.x <= frame.x0 + 1 || p.x >= frame.x1 - 1 || p.y <= frame.y0 + 1 || p.y >= frame.y1 - 1
-        );
-        const piece = {
-          ids, x: cx, y: cy, vx: 0, vy: 0, a: 0, spin: 0, free: false, edge,
-          local: wv.map((p) => ({ x: p.x - cx, y: p.y - cy })),
-          rest: wv.map((p) => ({ x: p.x, y: p.y }))
-        };
-        pieces.push(piece);
-        ids.slice().sort((m, n) => m - n);
-        for (let i = 0; i < 3; i++) {
-          const e0 = ids[i], e1 = ids[(i + 1) % 3];
-          const key = (e0 < e1 ? e0 + ":" + e1 : e1 + ":" + e0);
-          if (!byKey.has(key)) byKey.set(key, []);
-          byKey.get(key).push(piece);
-        }
+      const index = (i, j) => j * (cols + 1) + i;
+      function addTri(a, b, c, edge) {
+        const A = pts[a], B = pts[b], C = pts[c];
+        const shape = new THREE.Shape();
+        shape.moveTo(A.x, A.y);
+        shape.lineTo(B.x, B.y);
+        shape.lineTo(C.x, C.y);
+        shape.closePath();
+        const geo = new THREE.ExtrudeGeometry(shape, {
+          depth: 0.018,
+          bevelEnabled: true,
+          bevelThickness: 0.004,
+          bevelSize: 0.003,
+          bevelSegments: 1
+        });
+        geo.translate(0, 0, -0.009);
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, glassMat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        const cx = (A.x + B.x + C.x) / 3;
+        const cy = (A.y + B.y + C.y) / 3;
+        pane.add(mesh);
+        shards.push({
+          mesh,
+          cx, cy,
+          edge,
+          hold: edge ? 2 : 1,
+          free: false,
+          vel: new THREE.Vector3(),
+          spin: new THREE.Vector3()
+        });
       }
       for (let j = 0; j < rows; j++) {
         for (let i = 0; i < cols; i++) {
-          add(id(i, j), id(i + 1, j), id(i + 1, j + 1));
-          add(id(i, j), id(i + 1, j + 1), id(i, j + 1));
-        }
-      }
-      for (const group of byKey.values()) {
-        if (group.length === 2) {
-          bonds.push({ a: group[0], b: group[1], broken: false, at: 0, anchor: false });
-        }
-      }
-      for (const p of pieces) {
-        if (!p.edge) continue;
-        bonds.push({ a: p, b: null, broken: false, at: 0, anchor: true });
-      }
-      cam.x = (frame.x0 + frame.x1) / 2;
-      cam.y = (frame.y0 + frame.y1) / 2;
-    }
-
-    function worldVerts(p) {
-      const c = Math.cos(p.a), s = Math.sin(p.a);
-      return p.local.map((v) => ({
-        x: p.x + v.x * c - v.y * s,
-        y: p.y + v.x * s + v.y * c
-      }));
-    }
-
-    function pointIn(px, py, v) {
-      const [a, b, c] = v;
-      const s = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
-      const t = (c.x - b.x) * (py - b.y) - (c.y - b.y) * (px - b.x);
-      const u = (a.x - c.x) * (py - c.y) - (a.y - c.y) * (px - c.x);
-      return (s >= 0 && t >= 0 && u >= 0) || (s <= 0 && t <= 0 && u <= 0);
-    }
-
-    function intact(p) {
-      return bonds.some((b) => !b.broken && (b.a === p || b.b === p));
-    }
-
-    function anchorBudget(power) {
-      return 18 + Math.floor(power / 90);
-    }
-
-    function strike(px, py, power) {
-      focus = { x: px, y: py };
-      slow = 3.6;
-      const radius = 96 + power * 0.04;
-      const hits = [];
-      for (const b of bonds) {
-        if (b.broken || b.at) continue;
-        const ax = b.a.x, ay = b.a.y;
-        const bx = b.b ? b.b.x : ax;
-        const by = b.b ? b.b.y : ay;
-        const d = Math.hypot((ax + bx) / 2 - px, (ay + by) / 2 - py);
-        if (d < (b.anchor ? 44 : radius)) hits.push({ b, d });
-      }
-      hits.sort((m, n) => m.d - n.d);
-      const budget = anchorBudget(power);
-      for (let i = 0; i < hits.length && i < budget; i++) {
-        hits[i].b.at = clock + hits[i].d * 0.0045;
-      }
-      for (let i = 0; i < 36; i++) {
-        const a = Math.random() * Math.PI * 2;
-        const s = 16 + Math.random() * 90;
-        dust.push({
-          x: px, y: py,
-          vx: Math.cos(a) * s,
-          vy: Math.sin(a) * s - 40,
-          life: 0.7 + Math.random() * 0.6
-        });
-      }
-    }
-
-    function releasePiece(p, px, py) {
-      if (p.free) return;
-      if (intact(p)) return;
-      p.free = true;
-      const dx = p.x - px, dy = p.y - py;
-      const d = Math.hypot(dx, dy) || 1;
-      p.vx = (dx / d) * (70 + Math.random() * 50);
-      p.vy = (dy / d) * 40 - 90;
-      p.spin = (Math.random() - 0.5) * 4;
-    }
-
-    function stepBreaks(px, py) {
-      for (const b of bonds) {
-        if (b.broken || !b.at || clock < b.at) continue;
-        b.broken = true;
-        const ax = b.a.x, ay = b.a.y;
-        const bx = b.b ? b.b.x : ax;
-        const by = b.b ? b.b.y : ay;
-        const j = (Math.random() - 0.5) * 5;
-        cracks.push({ x1: ax, y1: ay, x2: bx, y2: by, jx: j, jy: -j * 0.45 });
-        if (!b.anchor) {
-          releasePiece(b.a, px, py);
-          if (b.b) releasePiece(b.b, px, py);
-        } else {
-          releasePiece(b.a, px, py);
+          const e = i === 0 || j === 0 || i === cols - 1 || j === rows - 1;
+          addTri(index(i, j), index(i + 1, j), index(i + 1, j + 1), e);
+          addTri(index(i, j), index(i + 1, j + 1), index(i, j + 1), e);
         }
       }
     }
 
-    function aimVector() {
-      if (!pull) return null;
-      const dx = sling.x - pull.x;
-      const dy = sling.y - pull.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 1) return null;
-      const power = Math.min(MAX_PULL, dist);
-      return { x: (dx / dist) * power * SCALE, y: (dy / dist) * power * SCALE, power };
+    addFrame();
+    buildShards();
+
+    const ballGeo = new THREE.SphereGeometry(0.035, 32, 24);
+    const ballMat = new THREE.MeshPhysicalMaterial({
+      color: "#f4f7fa",
+      metalness: 1,
+      roughness: 0.08,
+      clearcoat: 1,
+      clearcoatRoughness: 0.05
+    });
+    const ball = new THREE.Mesh(ballGeo, ballMat);
+    ball.castShadow = true;
+    ball.visible = false;
+    scene.add(ball);
+
+    const sling = new THREE.Group();
+    sling.position.set(-1.55, -0.15, 0.35);
+    scene.add(sling);
+    const metal = new THREE.MeshPhysicalMaterial({
+      color: "#1a1c20",
+      metalness: 1,
+      roughness: 0.22,
+      clearcoat: 0.8
+    });
+    function pole(x, y, z, h) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, h, 16), metal);
+      m.position.set(x, y, z);
+      m.castShadow = true;
+      sling.add(m);
+    }
+    pole(0, -0.28, 0, 0.7);
+    const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.01, 0.42, 12), metal);
+    armL.position.set(-0.1, 0.12, 0);
+    armL.rotation.z = 0.55;
+    sling.add(armL);
+    const armR = armL.clone();
+    armR.position.x = 0.1;
+    armR.rotation.z = -0.55;
+    sling.add(armR);
+
+    const pocket = new THREE.Mesh(ballGeo, ballMat);
+    pocket.scale.setScalar(0.85);
+    pocket.position.set(0, 0.02, 0.02);
+    sling.add(pocket);
+
+    let left = SHOTS;
+    let phase = "ready";
+    let pulling = false;
+    let pullPower = 0;
+    let pullAim = new THREE.Vector3(1, 0.35, -0.2);
+    const vel = new THREE.Vector3();
+    let focus = null;
+    let slow = 0;
+    const camPos = home.clone();
+    const camLook = look.clone();
+
+    const ray = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+
+    function setPointer(e) {
+      pointer.x = (e.clientX / innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / innerHeight) * 2 + 1;
     }
 
-    function loose() {
-      const v = aimVector();
-      pull = null;
-      if (!v || v.power < MIN_PULL || left <= 0) return;
-      ball = { x: sling.x, y: sling.y, vx: v.x, vy: v.y, power: v.power, done: false };
-      phase = "flying";
-      left -= 1;
-      hintEl.textContent = "";
+    function strike(point, power) {
+      focus = point.clone();
+      slow = 2.8;
+      const R = 0.34 + power * 0.08;
+      for (const s of shards) {
+        const d = Math.hypot(s.cx - point.x, s.cy - point.y);
+        if (d > R) continue;
+        s.hold -= d < R * 0.45 ? 2 : 1;
+        if (s.hold <= 0 && !s.free) {
+          s.free = true;
+          const dx = s.cx - point.x;
+          const dy = s.cy - point.y;
+          const len = Math.hypot(dx, dy) || 0.001;
+          s.vel.set((dx / len) * (0.6 + Math.random() * 0.8), 0.4 + Math.random() * 0.7, (Math.random() - 0.2) * 1.4);
+          s.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(4);
+          s.mesh.position.z = (Math.random() - 0.5) * 0.02;
+        } else if (!s.free) {
+          s.mesh.position.z += (Math.random() - 0.5) * 0.012;
+        }
+      }
     }
 
     function remaining() {
-      return pieces.filter((p) => !p.free).length;
+      return shards.filter((s) => !s.free).length;
     }
 
-    function finishShot() {
+    function endShot() {
       phase = "ready";
-      ball = null;
+      ball.visible = false;
+      pocket.visible = true;
       if (remaining() === 0) {
         phase = "done";
-        hintEl.textContent = "Shattered in " + (SHOTS - left) + (SHOTS - left === 1 ? " shot." : " shots.") + " Click to set another pane.";
+        hintEl.textContent = "Shattered in " + (SHOTS - left) + (SHOTS - left === 1 ? " shot." : " shots.") + " Click for another pane.";
       } else if (left === 0) {
         phase = "done";
-        hintEl.textContent = remaining() + " pieces still holding. Click to try another pane.";
+        hintEl.textContent = "Some of it is still holding. Click for another pane.";
       }
     }
 
     function reset() {
-      built = false;
+      for (const s of shards) {
+        pane.remove(s.mesh);
+        s.mesh.geometry.dispose();
+      }
+      shards.length = 0;
+      buildShards();
       left = SHOTS;
+      countEl.textContent = String(left);
       phase = "ready";
-      pull = null;
-      ball = null;
-      cracks = [];
       slow = 0;
       focus = null;
-      hintEl.textContent = "Pull back. Let go. Watch it break, then finish it.";
-      build();
+      pocket.visible = true;
+      ball.visible = false;
+      hintEl.textContent = "Pull back, then release.";
     }
 
-    function preview() {
-      const v = aimVector();
-      if (!v || v.power < MIN_PULL) return [];
-      const dots = [];
-      let px = sling.x, py = sling.y, vx = v.x, vy = v.y;
-      const dt = 0.04;
-      for (let i = 0; i < 16; i++) {
-        vy += GRAV * dt;
-        px += vx * dt;
-        py += vy * dt;
-        if (i % 2 === 0) dots.push({ x: px, y: py });
-        if (py > table) break;
-      }
-      return dots;
-    }
-
-    function integrate(dt) {
-      const scale = slow > 0 ? 0.22 : 1;
-      const sdt = dt * scale;
-      clock += dt;
-      if (slow > 0) slow -= dt;
-      if (ball && phase === "flying" && !ball.done) {
-        ball.vy += GRAV * sdt;
-        ball.x += ball.vx * sdt;
-        ball.y += ball.vy * sdt;
-        for (const p of pieces) {
-          if (p.free) continue;
-          const v = worldVerts(p);
-          if (pointIn(ball.x, ball.y, v) || Math.hypot(ball.x - p.x, ball.y - p.y) < 16) {
-            ball.done = true;
-            strike(ball.x, ball.y, ball.power);
-            break;
-          }
-        }
-        if (!ball.done && (ball.y > table || ball.x > w + 30 || ball.x < -30)) {
-          ball.done = true;
-          finishShot();
-        }
-      }
-      if (focus) stepBreaks(focus.x, focus.y);
-      for (const p of pieces) {
-        if (!p.free) continue;
-        p.vy += GRAV * sdt;
-        p.x += p.vx * sdt;
-        p.y += p.vy * sdt;
-        p.a += p.spin * sdt;
-        const floor = table;
-        const verts = worldVerts(p);
-        const low = Math.max(verts[0].y, verts[1].y, verts[2].y);
-        if (low > floor && p.vy > 0) {
-          p.y -= low - floor;
-          p.vy *= -0.28;
-          p.vx *= 0.7;
-          p.spin *= 0.6;
-        }
-      }
-      const wantZ = slow > 0 ? 2.35 : 1;
-      const wantX = slow > 0 && focus ? focus.x : (frame.x0 + frame.x1) / 2;
-      const wantY = slow > 0 && focus ? focus.y : (frame.y0 + frame.y1) / 2;
-      cam.x += (wantX - cam.x) * 0.18;
-      cam.y += (wantY - cam.y) * 0.18;
-      cam.z += (wantZ - cam.z) * 0.18;
-      if (ball && ball.done && slow <= 0 && phase === "flying") finishShot();
-      for (let i = dust.length - 1; i >= 0; i--) {
-        const d = dust[i];
-        d.vy += GRAV * 0.15 * (slow > 0 ? 0.22 : 1) * dt;
-        d.x += d.vx * dt;
-        d.y += d.vy * dt;
-        d.life -= dt;
-        if (d.life <= 0) dust.splice(i, 1);
-      }
-    }
-
-    function poly(verts) {
-      ctx.beginPath();
-      ctx.moveTo(verts[0].x, verts[0].y);
-      ctx.lineTo(verts[1].x, verts[1].y);
-      ctx.lineTo(verts[2].x, verts[2].y);
-      ctx.closePath();
-    }
-
-    function attachedPath() {
-      ctx.beginPath();
-      let any = false;
-      for (const piece of pieces) {
-        if (piece.free) continue;
-        const v = piece.rest;
-        ctx.moveTo(v[0].x, v[0].y);
-        ctx.lineTo(v[1].x, v[1].y);
-        ctx.lineTo(v[2].x, v[2].y);
-        ctx.closePath();
-        any = true;
-      }
-      return any;
-    }
-
-    function drawRoom() {
-      ctx.fillStyle = "#09090b";
-      ctx.fillRect(0, 0, w, h);
-      const key = ctx.createRadialGradient(w * 0.30, h * 0.0, 20, w * 0.38, h * 0.22, Math.max(w, h));
-      key.addColorStop(0, "rgba(255, 250, 242, 0.22)");
-      key.addColorStop(0.28, "rgba(210, 216, 224, 0.07)");
-      key.addColorStop(1, "rgba(0, 0, 0, 0)");
-      ctx.fillStyle = key;
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = "#0e0f12";
-      ctx.fillRect(0, table, w, h - table);
-      const lip = ctx.createLinearGradient(0, table, 0, table + 120);
-      lip.addColorStop(0, "rgba(255,255,255,0.06)");
-      lip.addColorStop(1, "rgba(255,255,255,0)");
-      ctx.fillStyle = lip;
-      ctx.fillRect(0, table, w, 120);
-    }
-
-    function drawPane(reflect) {
-      const fw = frame.x1 - frame.x0;
-      const fh = frame.y1 - frame.y0;
-      if (!reflect) {
-        ctx.save();
-        ctx.shadowColor = "rgba(0,0,0,0.65)";
-        ctx.shadowBlur = 56;
-        ctx.shadowOffsetY = 34;
-        ctx.fillStyle = "#000";
-        ctx.fillRect(frame.x0 + 20, frame.y1 - 1, fw - 40, 8);
-        ctx.restore();
-        ctx.fillStyle = "#050506";
-        ctx.fillRect(frame.x0 - 10, frame.y0 - 10, fw + 20, fh + 20);
-        ctx.strokeStyle = "rgba(255,255,255,0.16)";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(frame.x0 - 10.5, frame.y0 - 10.5, fw + 21, fh + 21);
-      }
-
-      if (!attachedPath()) return;
-      ctx.save();
-      ctx.clip();
-      const body = ctx.createLinearGradient(frame.x0, frame.y0, frame.x1, frame.y1);
-      body.addColorStop(0, "rgba(255,255,255,0.20)");
-      body.addColorStop(0.4, "rgba(168, 196, 208, 0.06)");
-      body.addColorStop(1, "rgba(255,255,255,0.025)");
-      ctx.fillStyle = body;
-      ctx.fillRect(frame.x0, frame.y0, fw, fh);
-
-      const sweep = ctx.createLinearGradient(frame.x0 - 80, frame.y0 - 40, frame.x1, frame.y1 + 40);
-      sweep.addColorStop(0.22, "rgba(255,255,255,0)");
-      sweep.addColorStop(0.40, "rgba(255,255,255,0.72)");
-      sweep.addColorStop(0.46, "rgba(255,255,255,0.05)");
-      sweep.addColorStop(0.53, "rgba(120, 186, 255, 0.16)");
-      sweep.addColorStop(0.70, "rgba(255,255,255,0)");
-      ctx.fillStyle = sweep;
-      ctx.fillRect(frame.x0 - 40, frame.y0 - 40, fw + 80, fh + 80);
-
-      ctx.restore();
-
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      for (const c of cracks) {
-        const mx = (c.x1 + c.x2) / 2 + (c.jx || 0);
-        const my = (c.y1 + c.y2) / 2 + (c.jy || 0);
-        const stroke = (color, width, ox, oy) => {
-          ctx.strokeStyle = color;
-          ctx.lineWidth = width / cam.z;
-          ctx.beginPath();
-          ctx.moveTo(c.x1 + ox, c.y1 + oy);
-          ctx.lineTo(mx + ox, my + oy);
-          ctx.lineTo(c.x2 + ox, c.y2 + oy);
-          ctx.stroke();
-        };
-        stroke("rgba(0,0,0,0.8)", 1.2, 0, 0);
-        stroke("rgba(255, 168, 72, 0.8)", 0.55, 0.9, 0.2);
-        stroke("rgba(170, 220, 255, 0.9)", 0.4, -0.8, -0.5);
-      }
-    }
-
-    function drawShard(p) {
-      const v = worldVerts(p);
-      const spec = 0.35 + Math.max(0, Math.cos(p.a)) * 0.65;
-      ctx.fillStyle = "rgba(0,0,0,0.4)";
-      ctx.beginPath();
-      ctx.ellipse(p.x + 5, table + 1.5, 16, 4, 0, 0, Math.PI * 2);
-      ctx.fill();
-      const thick = v.map((q) => ({ x: q.x + 2.6, y: q.y + 3.8 }));
-      poly(thick);
-      ctx.fillStyle = "#12161a";
-      ctx.fill();
-      poly(v);
-      const face = ctx.createLinearGradient(v[0].x, v[0].y, v[2].x, v[2].y);
-      face.addColorStop(0, "rgba(255,255,255," + (0.35 + spec * 0.55) + ")");
-      face.addColorStop(0.5, "rgba(176, 206, 216, 0.34)");
-      face.addColorStop(1, "rgba(28, 36, 42, 0.45)");
-      ctx.fillStyle = face;
-      ctx.fill();
-      ctx.lineWidth = 0.9 / cam.z;
-      ctx.strokeStyle = "rgba(255, 176, 84, 0.85)";
-      ctx.beginPath();
-      ctx.moveTo(v[0].x, v[0].y);
-      ctx.lineTo(v[1].x, v[1].y);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(150, 214, 255, 0.9)";
-      ctx.beginPath();
-      ctx.moveTo(v[1].x, v[1].y);
-      ctx.lineTo(v[2].x, v[2].y);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(255,255,255,0.85)";
-      ctx.lineWidth = 0.4 / cam.z;
-      ctx.beginPath();
-      ctx.moveTo(v[2].x, v[2].y);
-      ctx.lineTo(v[0].x, v[0].y);
-      ctx.stroke();
-    }
-
-    function drawSling() {
-      const nock = pull || { x: sling.x - 2, y: sling.y };
-      const z = cam.z;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.strokeStyle = "#1c1c1f";
-      ctx.lineWidth = 6 / z;
-      ctx.beginPath();
-      ctx.moveTo(sling.x, table - 4);
-      ctx.lineTo(sling.x, sling.y + 8);
-      ctx.stroke();
-      ctx.strokeStyle = "#2c2c30";
-      ctx.lineWidth = 3.2 / z;
-      ctx.beginPath();
-      ctx.moveTo(sling.x, sling.y + 6);
-      ctx.quadraticCurveTo(sling.x - 8, sling.y - 20, sling.x - 24, sling.y - 54);
-      ctx.moveTo(sling.x, sling.y + 6);
-      ctx.quadraticCurveTo(sling.x + 10, sling.y - 20, sling.x + 26, sling.y - 54);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(255,255,255,0.35)";
-      ctx.lineWidth = 0.8 / z;
-      ctx.beginPath();
-      ctx.moveTo(sling.x - 1, table - 8);
-      ctx.lineTo(sling.x - 1, sling.y + 4);
-      ctx.stroke();
-      ctx.strokeStyle = "#0a0a0c";
-      ctx.lineWidth = 1.1 / z;
-      ctx.beginPath();
-      ctx.moveTo(sling.x - 24, sling.y - 54);
-      ctx.lineTo(nock.x, nock.y);
-      ctx.lineTo(sling.x + 26, sling.y - 54);
-      ctx.stroke();
-      if (!ball && phase !== "flying") {
-        const g = ctx.createRadialGradient(nock.x - 1.4, nock.y - 1.6, 0.3, nock.x, nock.y, 5.2);
-        g.addColorStop(0, "#ffffff");
-        g.addColorStop(0.45, "#d5dbe2");
-        g.addColorStop(1, "#6e7884");
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(nock.x, nock.y, 5 / z, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    function drawWorld() {
-      ctx.save();
-      ctx.translate(w / 2, h / 2);
-      ctx.scale(cam.z, cam.z);
-      ctx.translate(-cam.x, -cam.y);
-      drawRoom();
-      drawPane();
-      for (const piece of pieces) if (piece.free) drawShard(piece);
-      for (const d of dust) {
-        ctx.globalAlpha = Math.max(0, d.life);
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(d.x, d.y, 1.2 / cam.z, 1.2 / cam.z);
-      }
-      ctx.globalAlpha = 1;
-      drawSling();
-      if (phase === "ready") {
-        ctx.fillStyle = "rgba(255,255,255,0.55)";
-        for (const d of preview()) {
-          ctx.beginPath();
-          ctx.arc(d.x, d.y, 1.3 / cam.z, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      if (ball && !ball.done) {
-        const g = ctx.createRadialGradient(ball.x - 1.5, ball.y - 1.6, 0.4, ball.x, ball.y, 6);
-        g.addColorStop(0, "#ffffff");
-        g.addColorStop(0.5, "#d7dee6");
-        g.addColorStop(1, "#66707c");
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(ball.x, ball.y, 5 / cam.z, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, table, w, h - table);
-      ctx.clip();
-      ctx.translate(0, table);
-      ctx.scale(1, -0.38);
-      ctx.translate(0, -table);
-      ctx.globalAlpha = 0.35;
-      const fw = frame.x1 - frame.x0;
-      const fh = frame.y1 - frame.y0;
-      const sweep = ctx.createLinearGradient(frame.x0, frame.y0, frame.x1, frame.y1);
-      sweep.addColorStop(0.3, "rgba(255,255,255,0)");
-      sweep.addColorStop(0.46, "rgba(255,255,255,0.9)");
-      sweep.addColorStop(0.62, "rgba(255,255,255,0)");
-      ctx.fillStyle = sweep;
-      ctx.fillRect(frame.x0, frame.y0, fw, fh);
-      ctx.restore();
-    }
-
-    function frameDraw(dt) {
-      integrate(dt);
-      ctx.fillStyle = "#09090b";
-      ctx.fillRect(0, 0, w, h);
-      drawWorld();
-      const vg = ctx.createRadialGradient(w * 0.5, h * 0.42, h * 0.15, w * 0.5, h * 0.45, h * 0.72);
-      vg.addColorStop(0, "rgba(0,0,0,0)");
-      vg.addColorStop(1, "rgba(0,0,0,0.45)");
-      ctx.fillStyle = vg;
-      ctx.fillRect(0, 0, w, h);
-      shotsEl.textContent = left ? String(left) : "";
-    }
-
-    let last = performance.now();
-    function loop(now) {
-      const dt = Math.min(0.033, (now - last) / 1000);
-      last = now;
-      frameDraw(dt);
-      requestAnimationFrame(loop);
-    }
-
-    function aimVector() {
-      if (!pull) return null;
-      const dx = sling.x - pull.x;
-      const dy = sling.y - pull.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 1) return null;
-      const power = Math.min(MAX_PULL, dist);
-      return { x: (dx / dist) * power * SCALE, y: (dy / dist) * power * SCALE, power };
-    }
-
-    function down(e) {
+    function onDown(e) {
       if (phase === "done") { reset(); return; }
       if (phase !== "ready" || left <= 0) return;
-      pull = { x: Math.min(sling.x - 10, e.clientX), y: e.clientY };
+      pulling = true;
+      setPointer(e);
     }
-    function move(e) {
-      if (pull && phase === "ready") pull = { x: Math.min(sling.x - 10, e.clientX), y: e.clientY };
+    function onMove(e) {
+      if (!pulling) return;
+      setPointer(e);
+      pullPower = THREE.MathUtils.clamp((0.15 - pointer.y) * 1.4, 0, 1);
+      pullAim.set(0.85 + pointer.x * 0.35, 0.15 + (0.2 - pointer.y) * 0.8, -0.15);
+      pocket.position.set(-pullPower * 0.28, 0.02 - pullPower * 0.22, 0.02);
     }
-    function up() {
-      if (pull && phase === "ready") loose();
+    function onUp() {
+      if (!pulling) return;
+      pulling = false;
+      if (pullPower < 0.18) {
+        pocket.position.set(0, 0.02, 0.02);
+        return;
+      }
+      left -= 1;
+      countEl.textContent = left ? String(left) : "";
+      hintEl.textContent = "";
+      ball.visible = true;
+      ball.userData.hit = false;
+      ball.position.copy(sling.position).add(pocket.position);
+      const dir = pullAim.clone().normalize();
+      const shotPower = pullPower;
+      vel.copy(dir).multiplyScalar(2.1 + shotPower * 6.5);
+      vel.y += 0.8 + shotPower * 2.2;
+      ball.userData.power = shotPower;
+      phase = "flying";
+      pocket.visible = false;
+      pocket.position.set(0, 0.02, 0.02);
+      pullPower = 0;
     }
 
-    window.addEventListener("pointerdown", down);
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-    window.addEventListener("resize", () => {
-      if (phase === "ready" && cracks.length === 0 && left === SHOTS) {
-        built = false;
-        resize();
+    renderer.domElement.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+
+    const clock = new THREE.Clock();
+    function tick() {
+      const dt = Math.min(0.033, clock.getDelta());
+      const step = dt * (slow > 0 ? 0.28 : 1);
+      if (slow > 0) slow -= dt;
+
+      if (phase === "flying") {
+        vel.y -= 9.8 * step;
+        ball.position.addScaledVector(vel, step);
+        if (!ball.userData.hit && ball.position.z < 0.05 && ball.position.x > -0.7 && ball.position.x < 0.7) {
+          ball.userData.hit = true;
+          strike(ball.position, 0.4 + (ball.userData.power || 0.5));
+        }
+        if (ball.userData.hit && slow <= 0) {
+          ball.userData.hit = false;
+          endShot();
+        } else if (!ball.userData.hit && ball.position.y < -1.2) {
+          endShot();
+        }
       }
+
+      for (const s of shards) {
+        if (!s.free) continue;
+        s.vel.y -= 9.8 * step;
+        s.mesh.position.addScaledVector(s.vel, step);
+        s.mesh.rotation.x += s.spin.x * step;
+        s.mesh.rotation.y += s.spin.y * step;
+        s.mesh.rotation.z += s.spin.z * step;
+        if (s.mesh.position.y < -1.02) {
+          s.mesh.position.y = -1.02;
+          s.vel.y *= -0.28;
+          s.vel.x *= 0.7;
+          s.vel.z *= 0.7;
+          s.spin.multiplyScalar(0.6);
+        }
+      }
+
+      const want = focus && slow > 0
+        ? focus.clone().add(new THREE.Vector3(-0.2, 0.05, 2.4))
+        : home;
+      const wantLook = focus && slow > 0 ? focus : look;
+      camPos.lerp(want, 0.08);
+      camLook.lerp(wantLook, 0.08);
+      camera.position.copy(camPos);
+      camera.lookAt(camLook);
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
     });
 
-    resize();
-    requestAnimationFrame(loop);
+    renderer.setAnimationLoop(tick);
   </script>
 </body>
 </html>
