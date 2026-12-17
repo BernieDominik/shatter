@@ -63,8 +63,10 @@
     let slow = 0;
     let focus = null;
     let cam = { x: 0, y: 0, z: 1 };
-    let audioCtx = null;
     let built = false;
+    let table = 0;
+    let dust = [];
+    let plaster = null;
 
     function resize() {
       dpr = Math.min(devicePixelRatio || 1, 2);
@@ -73,9 +75,36 @@
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      sling.x = Math.max(88, w * 0.14);
-      sling.y = h * 0.58;
+      sling.x = Math.max(110, w * 0.16);
+      table = h * 0.76;
+      sling.y = table - 86;
+      if (!plaster) plaster = makePlaster();
       if (!built) build();
+    }
+
+    function makePlaster() {
+      const c = document.createElement("canvas");
+      c.width = 640;
+      c.height = 640;
+      const g = c.getContext("2d");
+      g.fillStyle = "#d2c2ae";
+      g.fillRect(0, 0, 640, 640);
+      for (let i = 0; i < 140; i++) {
+        const a = 0.03 + Math.random() * 0.06;
+        g.fillStyle = "rgba(70, 52, 36, " + a + ")";
+        g.beginPath();
+        g.ellipse(
+          Math.random() * 640,
+          Math.random() * 640,
+          40 + Math.random() * 120,
+          24 + Math.random() * 70,
+          Math.random() * Math.PI,
+          0,
+          Math.PI * 2
+        );
+        g.fill();
+      }
+      return c;
     }
 
     function build() {
@@ -187,7 +216,16 @@
       for (let i = 0; i < hits.length && i < budget; i++) {
         hits[i].b.at = clock + hits[i].d * 0.0045;
       }
-      tone(150, 0.2, "triangle", 0.05);
+      for (let i = 0; i < 36; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = 16 + Math.random() * 90;
+        dust.push({
+          x: px, y: py,
+          vx: Math.cos(a) * s,
+          vy: Math.sin(a) * s - 40,
+          life: 0.7 + Math.random() * 0.6
+        });
+      }
     }
 
     function releasePiece(p, px, py) {
@@ -208,9 +246,8 @@
         const ax = b.a.x, ay = b.a.y;
         const bx = b.b ? b.b.x : ax;
         const by = b.b ? b.b.y : ay;
-        const j = (Math.random() - 0.5) * 7;
-        cracks.push({ x1: ax, y1: ay, x2: bx, y2: by, jx: j, jy: -j * 0.6 });
-        tone(880 - Math.min(400, cracks.length * 8), 0.05, "sine", 0.015);
+        const j = (Math.random() - 0.5) * 5;
+        cracks.push({ x1: ax, y1: ay, x2: bx, y2: by, jx: j, jy: -j * 0.45 });
         if (!b.anchor) {
           releasePiece(b.a, px, py);
           if (b.b) releasePiece(b.b, px, py);
@@ -238,7 +275,6 @@
       phase = "flying";
       left -= 1;
       hintEl.textContent = "";
-      tone(200, 0.09, "triangle", 0.04);
     }
 
     function remaining() {
@@ -251,7 +287,6 @@
       if (remaining() === 0) {
         phase = "done";
         hintEl.textContent = "Shattered in " + (SHOTS - left) + (SHOTS - left === 1 ? " shot." : " shots.") + " Click to set another pane.";
-        tone(520, 0.25, "sine", 0.05);
       } else if (left === 0) {
         phase = "done";
         hintEl.textContent = remaining() + " pieces still holding. Click to try another pane.";
@@ -271,27 +306,6 @@
       build();
     }
 
-    function tone(freq, dur, type, gain) {
-      if (!audioCtx) return;
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.type = type;
-      o.frequency.setValueAtTime(Math.max(40, freq), audioCtx.currentTime);
-      g.gain.setValueAtTime(gain, audioCtx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
-      o.connect(g);
-      g.connect(audioCtx.destination);
-      o.start();
-      o.stop(audioCtx.currentTime + dur);
-    }
-
-    function ensureAudio() {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!audioCtx) audioCtx = new AC();
-      if (audioCtx.state === "suspended") audioCtx.resume();
-    }
-
     function preview() {
       const v = aimVector();
       if (!v || v.power < MIN_PULL) return [];
@@ -303,7 +317,7 @@
         px += vx * dt;
         py += vy * dt;
         if (i % 2 === 0) dots.push({ x: px, y: py });
-        if (py > h * 0.86) break;
+        if (py > table) break;
       }
       return dots;
     }
@@ -326,7 +340,7 @@
             break;
           }
         }
-        if (!ball.done && (ball.y > h * 0.9 || ball.x > w + 30 || ball.x < -30)) {
+        if (!ball.done && (ball.y > table || ball.x > w + 30 || ball.x < -30)) {
           ball.done = true;
           finishShot();
         }
@@ -338,7 +352,7 @@
         p.x += p.vx * sdt;
         p.y += p.vy * sdt;
         p.a += p.spin * sdt;
-        const floor = h * 0.9;
+        const floor = table;
         const verts = worldVerts(p);
         const low = Math.max(verts[0].y, verts[1].y, verts[2].y);
         if (low > floor && p.vy > 0) {
@@ -355,6 +369,186 @@
       cam.y += (wantY - cam.y) * 0.18;
       cam.z += (wantZ - cam.z) * 0.18;
       if (ball && ball.done && slow <= 0 && phase === "flying") finishShot();
+      for (let i = dust.length - 1; i >= 0; i--) {
+        const d = dust[i];
+        d.vy += GRAV * 0.15 * (slow > 0 ? 0.22 : 1) * dt;
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        d.life -= dt;
+        if (d.life <= 0) dust.splice(i, 1);
+      }
+    }
+
+    function poly(verts) {
+      ctx.beginPath();
+      ctx.moveTo(verts[0].x, verts[0].y);
+      ctx.lineTo(verts[1].x, verts[1].y);
+      ctx.lineTo(verts[2].x, verts[2].y);
+      ctx.closePath();
+    }
+
+    function drawRoom() {
+      const wall = ctx.createLinearGradient(0, 0, 0, table);
+      wall.addColorStop(0, "#2c2824");
+      wall.addColorStop(0.62, "#4a4036");
+      wall.addColorStop(1, "#3a322b");
+      ctx.fillStyle = wall;
+      ctx.fillRect(0, 0, w, table);
+      if (plaster) {
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        ctx.drawImage(plaster, 0, 0, w, table);
+        ctx.restore();
+      }
+      const daylight = ctx.createRadialGradient(w * 0.08, h * 0.02, 10, w * 0.22, h * 0.18, w * 0.75);
+      daylight.addColorStop(0, "rgba(255, 206, 150, 0.28)");
+      daylight.addColorStop(0.45, "rgba(255, 196, 140, 0.08)");
+      daylight.addColorStop(1, "rgba(255, 196, 140, 0)");
+      ctx.fillStyle = daylight;
+      ctx.fillRect(0, 0, w, table);
+
+      const wood = ctx.createLinearGradient(0, table, 0, h);
+      wood.addColorStop(0, "#6b5140");
+      wood.addColorStop(0.035, "#3f2e22");
+      wood.addColorStop(1, "#1c120c");
+      ctx.fillStyle = wood;
+      ctx.fillRect(0, table, w, h - table);
+      ctx.strokeStyle = "rgba(255, 220, 180, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, table);
+      ctx.lineTo(w, table);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.18)";
+      for (let y = table + 10; y < h; y += 9) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        for (let x = 0; x <= w; x += 48) ctx.lineTo(x, y + Math.sin(x * 0.015 + y * 0.2) * 1.1);
+        ctx.stroke();
+      }
+    }
+
+    function drawPane() {
+      const fw = frame.x1 - frame.x0;
+      const fh = frame.y1 - frame.y0;
+      const m = 16;
+      ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+      ctx.beginPath();
+      ctx.ellipse((frame.x0 + frame.x1) / 2, table + 8, fw * 0.46, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#2a1d14";
+      ctx.fillRect(frame.x0 - m, frame.y0 - m, fw + m * 2, fh + m * 2);
+      ctx.fillStyle = "rgba(255, 214, 170, 0.16)";
+      ctx.fillRect(frame.x0 - m, frame.y0 - m, fw + m * 2, 3);
+      ctx.fillStyle = "#8d7348";
+      ctx.fillRect(frame.x0 - 5, frame.y0 - 5, fw + 10, fh + 10);
+      ctx.fillStyle = "#5c4a32";
+      ctx.fillRect(frame.x0 - 5, frame.y1 + 2, fw + 10, 3);
+
+      ctx.fillStyle = "rgba(198, 214, 206, 0.55)";
+      ctx.fillRect(frame.x0, frame.y0, fw, fh);
+      const shade = ctx.createLinearGradient(frame.x0, frame.y0, frame.x1, frame.y0);
+      shade.addColorStop(0, "rgba(255, 244, 220, 0.28)");
+      shade.addColorStop(0.18, "rgba(255, 244, 220, 0.05)");
+      shade.addColorStop(0.72, "rgba(40, 50, 48, 0.05)");
+      shade.addColorStop(1, "rgba(20, 24, 22, 0.18)");
+      ctx.fillStyle = shade;
+      ctx.fillRect(frame.x0, frame.y0, fw, fh);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(frame.x0, frame.y0, fw, fh);
+      ctx.clip();
+      const sheen = ctx.createLinearGradient(frame.x0, frame.y0, frame.x1, frame.y1);
+      sheen.addColorStop(0.34, "rgba(255,255,255,0)");
+      sheen.addColorStop(0.46, "rgba(255,255,255,0.20)");
+      sheen.addColorStop(0.52, "rgba(255,255,255,0)");
+      ctx.fillStyle = sheen;
+      ctx.fillRect(frame.x0, frame.y0, fw, fh);
+      ctx.restore();
+
+      ctx.fillStyle = "#4a4036";
+      for (const p of pieces) {
+        if (!p.free) continue;
+        poly(p.rest);
+        ctx.fill();
+      }
+
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const c of cracks) {
+        const mx = (c.x1 + c.x2) / 2 + (c.jx || 0);
+        const my = (c.y1 + c.y2) / 2 + (c.jy || 0);
+        ctx.strokeStyle = "rgba(28, 32, 30, 0.75)";
+        ctx.lineWidth = 1.35 / cam.z;
+        ctx.beginPath();
+        ctx.moveTo(c.x1, c.y1);
+        ctx.lineTo(mx, my);
+        ctx.lineTo(c.x2, c.y2);
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(255, 250, 240, 0.75)";
+        ctx.lineWidth = 0.6 / cam.z;
+        ctx.beginPath();
+        ctx.moveTo(c.x1 - 0.6, c.y1 - 0.6);
+        ctx.lineTo(mx - 0.6, my - 0.6);
+        ctx.lineTo(c.x2 - 0.6, c.y2 - 0.6);
+        ctx.stroke();
+      }
+    }
+
+    function drawShard(p) {
+      const v = worldVerts(p);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.22)";
+      ctx.beginPath();
+      ctx.ellipse(p.x + 4, Math.min(table + 3, p.y + 18), 11, 3.2, p.a * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      poly(v);
+      ctx.fillStyle = "rgba(214, 228, 222, 0.82)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 248, 236, 0.8)";
+      ctx.lineWidth = 1 / cam.z;
+      ctx.beginPath();
+      ctx.moveTo(v[0].x, v[0].y);
+      ctx.lineTo(v[1].x, v[1].y);
+      ctx.stroke();
+    }
+
+    function drawSling() {
+      const nock = pull || { x: sling.x - 4, y: sling.y + 2 };
+      ctx.strokeStyle = "#4a3424";
+      ctx.fillStyle = "#3a281c";
+      ctx.lineWidth = 7 / cam.z;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(sling.x, table - 6);
+      ctx.lineTo(sling.x, sling.y - 4);
+      ctx.stroke();
+      ctx.lineWidth = 5 / cam.z;
+      ctx.beginPath();
+      ctx.moveTo(sling.x, sling.y - 4);
+      ctx.lineTo(sling.x - 28, sling.y - 58);
+      ctx.moveTo(sling.x, sling.y - 4);
+      ctx.lineTo(sling.x + 28, sling.y - 58);
+      ctx.stroke();
+      ctx.strokeStyle = "#2a2118";
+      ctx.lineWidth = 1.4 / cam.z;
+      ctx.beginPath();
+      ctx.moveTo(sling.x - 28, sling.y - 58);
+      ctx.lineTo(nock.x, nock.y);
+      ctx.lineTo(sling.x + 28, sling.y - 58);
+      ctx.stroke();
+      ctx.fillStyle = "#6a5038";
+      ctx.beginPath();
+      ctx.ellipse(nock.x, nock.y, 7 / cam.z, 5 / cam.z, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (!ball && phase !== "flying") {
+        ctx.fillStyle = "#c5ccd2";
+        ctx.beginPath();
+        ctx.arc(nock.x, nock.y, 4.2 / cam.z, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     function drawWorld() {
@@ -363,72 +557,21 @@
       ctx.scale(cam.z, cam.z);
       ctx.translate(-cam.x, -cam.y);
 
-      ctx.fillStyle = "#1a1e24";
-      ctx.fillRect(frame.x0 - 14, frame.y0 - 14, frame.x1 - frame.x0 + 28, frame.y1 - frame.y0 + 28);
-      ctx.fillStyle = "rgba(214, 226, 234, 0.42)";
-      ctx.fillRect(frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
-      ctx.fillStyle = "#1a1e24";
-      for (const p of pieces) {
-        if (!p.free) continue;
-        ctx.beginPath();
-        ctx.moveTo(p.rest[0].x, p.rest[0].y);
-        ctx.lineTo(p.rest[1].x, p.rest[1].y);
-        ctx.lineTo(p.rest[2].x, p.rest[2].y);
-        ctx.closePath();
-        ctx.fill();
-      }
-      ctx.strokeStyle = "rgba(255,255,255,0.18)";
-      ctx.lineWidth = 1 / cam.z;
-      ctx.beginPath();
-      ctx.moveTo(frame.x0 + 18, frame.y0 + 10);
-      ctx.lineTo(frame.x1 - 30, frame.y1 - 16);
-      ctx.stroke();
+      drawRoom();
+      drawPane();
+      for (const p of pieces) if (p.free) drawShard(p);
 
-      ctx.strokeStyle = "rgba(236, 244, 248, 0.92)";
-      ctx.lineWidth = 0.8 / cam.z;
-      ctx.lineCap = "round";
-      for (const c of cracks) {
-        const mx = (c.x1 + c.x2) / 2 + c.jx;
-        const my = (c.y1 + c.y2) / 2 + c.jy;
-        ctx.beginPath();
-        ctx.moveTo(c.x1, c.y1);
-        ctx.lineTo(mx, my);
-        ctx.lineTo(c.x2, c.y2);
-        ctx.stroke();
+      for (const d of dust) {
+        ctx.globalAlpha = Math.max(0, d.life);
+        ctx.fillStyle = "rgba(255, 236, 210, 0.9)";
+        ctx.fillRect(d.x, d.y, 1.4 / cam.z, 1.4 / cam.z);
       }
+      ctx.globalAlpha = 1;
 
-      for (const p of pieces) {
-        if (!p.free) continue;
-        const v = worldVerts(p);
-        ctx.beginPath();
-        ctx.moveTo(v[0].x, v[0].y);
-        ctx.lineTo(v[1].x, v[1].y);
-        ctx.lineTo(v[2].x, v[2].y);
-        ctx.closePath();
-        ctx.fillStyle = "rgba(232, 238, 242, 0.55)";
-        ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,0.45)";
-        ctx.lineWidth = 1 / cam.z;
-        ctx.stroke();
-      }
-
-      const nock = pull || { x: sling.x - 6, y: sling.y - 4 };
-      ctx.strokeStyle = "#e6e2da";
-      ctx.lineWidth = 1.6 / cam.z;
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(sling.x, sling.y + 46);
-      ctx.lineTo(sling.x, sling.y - 6);
-      ctx.lineTo(sling.x - 26, sling.y - 52);
-      ctx.moveTo(sling.x, sling.y - 6);
-      ctx.lineTo(sling.x + 26, sling.y - 52);
-      ctx.moveTo(sling.x - 26, sling.y - 52);
-      ctx.lineTo(nock.x, nock.y);
-      ctx.lineTo(sling.x + 26, sling.y - 52);
-      ctx.stroke();
+      drawSling();
 
       if (phase === "ready") {
-        ctx.fillStyle = "rgba(230, 226, 218, 0.55)";
+        ctx.fillStyle = "rgba(255, 236, 214, 0.45)";
         for (const d of preview()) {
           ctx.beginPath();
           ctx.arc(d.x, d.y, 1.5 / cam.z, 0, Math.PI * 2);
@@ -437,9 +580,25 @@
       }
 
       if (ball && !ball.done) {
-        ctx.fillStyle = "#d7dde3";
+        ctx.fillStyle = "rgba(0,0,0,0.25)";
         ctx.beginPath();
-        ctx.arc(ball.x, ball.y, 4.5 / cam.z, 0, Math.PI * 2);
+        ctx.ellipse(ball.x + 3, table + 2, 5, 2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        const g = ctx.createRadialGradient(ball.x - 1.2, ball.y - 1.2, 0.4, ball.x, ball.y, 5);
+        g.addColorStop(0, "#f4f7f8");
+        g.addColorStop(1, "#8d98a3");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, 4.6 / cam.z, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      for (let i = 0; i < left; i++) {
+        const x = sling.x - 36 - i * 16;
+        const y = table - 8;
+        ctx.fillStyle = "#9aa3ab";
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -447,15 +606,15 @@
 
     function frameDraw(dt) {
       integrate(dt);
-      ctx.fillStyle = "#121418";
-      ctx.fillRect(0, 0, w, h);
-      const g = ctx.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, "#191c22");
-      g.addColorStop(1, "#101216");
-      ctx.fillStyle = g;
+      ctx.fillStyle = "#1c1814";
       ctx.fillRect(0, 0, w, h);
       drawWorld();
-      shotsEl.textContent = left + (left === 1 ? " shot left" : " shots left");
+      const vg = ctx.createRadialGradient(w / 2, h / 2, h * 0.2, w / 2, h / 2, h * 0.75);
+      vg.addColorStop(0, "rgba(0,0,0,0)");
+      vg.addColorStop(1, "rgba(0,0,0,0.38)");
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, w, h);
+      shotsEl.textContent = "";
     }
 
     let last = performance.now();
@@ -477,7 +636,6 @@
     }
 
     function down(e) {
-      ensureAudio();
       if (phase === "done") { reset(); return; }
       if (phase !== "ready" || left <= 0) return;
       pull = { x: Math.min(sling.x - 10, e.clientX), y: e.clientY };
