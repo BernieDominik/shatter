@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Shatter</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #121418;
+      color: #e6e2da;
+      font-family: "Iowan Old Style", Palatino, Georgia, serif;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+    }
+    canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    .hint {
+      position: fixed;
+      left: 0; right: 0; bottom: 24px;
+      text-align: center;
+      pointer-events: none;
+      font-style: italic;
+      font-size: 15px;
+      color: rgba(230, 226, 218, 0.72);
+    }
+    .shots {
+      position: fixed;
+      left: 28px; top: 22px;
+      pointer-events: none;
+      font-size: 15px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="shots" id="shots"></div>
+  <div class="hint" id="hint">Pull back. Let go. Watch it break, then finish it.</div>
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const hintEl = document.getElementById("hint");
+    const shotsEl = document.getElementById("shots");
+
+    const GRAV = 1400;
+    const SCALE = 7.1;
+    const MIN_PULL = 26;
+    const MAX_PULL = 150;
+    const SHOTS = 4;
+
+    let w = 0, h = 0, dpr = 1;
+    let sling = { x: 0, y: 0 };
+    let frame = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    let pieces = [];
+    let bonds = [];
+    let cracks = [];
+    let pull = null;
+    let ball = null;
+    let phase = "ready";
+    let left = SHOTS;
+    let clock = 0;
+    let slow = 0;
+    let focus = null;
+    let cam = { x: 0, y: 0, z: 1 };
+    let audioCtx = null;
+    let built = false;
+
+    function resize() {
+      dpr = Math.min(devicePixelRatio || 1, 2);
+      w = innerWidth;
+      h = innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sling.x = Math.max(88, w * 0.14);
+      sling.y = h * 0.58;
+      if (!built) build();
+    }
+
+    function build() {
+      built = true;
+      pieces = [];
+      bonds = [];
+      cracks = [];
+      const cols = 12, rows = 16;
+      frame.x0 = w * 0.40;
+      frame.y0 = h * 0.16;
+      frame.x1 = Math.min(w * 0.78, frame.x0 + 460);
+      frame.y1 = h * 0.78;
+      const pts = [];
+      const cw = frame.x1 - frame.x0;
+      const ch = frame.y1 - frame.y0;
+      for (let j = 0; j <= rows; j++) {
+        for (let i = 0; i <= cols; i++) {
+          const edge = i === 0 || j === 0 || i === cols || j === rows;
+          const jx = edge ? 0 : (Math.random() - 0.5) * (cw / cols) * 0.55;
+          const jy = edge ? 0 : (Math.random() - 0.5) * (ch / rows) * 0.55;
+          pts.push({
+            x: frame.x0 + cw * (i / cols) + jx,
+            y: frame.y0 + ch * (j / rows) + jy
+          });
+        }
+      }
+      const id = (i, j) => j * (cols + 1) + i;
+      const byKey = new Map();
+      function add(a, b, c) {
+        const ids = [a, b, c];
+        const wv = ids.map((n) => ({ x: pts[n].x, y: pts[n].y }));
+        const cx = (wv[0].x + wv[1].x + wv[2].x) / 3;
+        const cy = (wv[0].y + wv[1].y + wv[2].y) / 3;
+        const edge = wv.some((p) =>
+          p.x <= frame.x0 + 1 || p.x >= frame.x1 - 1 || p.y <= frame.y0 + 1 || p.y >= frame.y1 - 1
+        );
+        const piece = {
+          ids, x: cx, y: cy, vx: 0, vy: 0, a: 0, spin: 0, free: false, edge,
+          local: wv.map((p) => ({ x: p.x - cx, y: p.y - cy })),
+          rest: wv.map((p) => ({ x: p.x, y: p.y }))
+        };
+        pieces.push(piece);
+        ids.slice().sort((m, n) => m - n);
+        for (let i = 0; i < 3; i++) {
+          const e0 = ids[i], e1 = ids[(i + 1) % 3];
+          const key = (e0 < e1 ? e0 + ":" + e1 : e1 + ":" + e0);
+          if (!byKey.has(key)) byKey.set(key, []);
+          byKey.get(key).push(piece);
+        }
+      }
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          add(id(i, j), id(i + 1, j), id(i + 1, j + 1));
+          add(id(i, j), id(i + 1, j + 1), id(i, j + 1));
+        }
+      }
+      for (const group of byKey.values()) {
+        if (group.length === 2) {
+          bonds.push({ a: group[0], b: group[1], broken: false, at: 0, anchor: false });
+        }
+      }
+      for (const p of pieces) {
+        if (!p.edge) continue;
+        bonds.push({ a: p, b: null, broken: false, at: 0, anchor: true });
+      }
+      cam.x = (frame.x0 + frame.x1) / 2;
+      cam.y = (frame.y0 + frame.y1) / 2;
+    }
+
+    function worldVerts(p) {
+      const c = Math.cos(p.a), s = Math.sin(p.a);
+      return p.local.map((v) => ({
+        x: p.x + v.x * c - v.y * s,
+        y: p.y + v.x * s + v.y * c
+      }));
+    }
+
+    function pointIn(px, py, v) {
+      const [a, b, c] = v;
+      const s = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+      const t = (c.x - b.x) * (py - b.y) - (c.y - b.y) * (px - b.x);
+      const u = (a.x - c.x) * (py - c.y) - (a.y - c.y) * (px - c.x);
+      return (s >= 0 && t >= 0 && u >= 0) || (s <= 0 && t <= 0 && u <= 0);
+    }
+
+    function intact(p) {
+      return bonds.some((b) => !b.broken && (b.a === p || b.b === p));
+    }
+
+    function anchorBudget(power) {
+      return 18 + Math.floor(power / 90);
+    }
+
+    function strike(px, py, power) {
+      focus = { x: px, y: py };
+      slow = 3.6;
+      const radius = 96 + power * 0.04;
+      const hits = [];
+      for (const b of bonds) {
+        if (b.broken || b.at) continue;
+        const ax = b.a.x, ay = b.a.y;
+        const bx = b.b ? b.b.x : ax;
+        const by = b.b ? b.b.y : ay;
+        const d = Math.hypot((ax + bx) / 2 - px, (ay + by) / 2 - py);
+        if (d < (b.anchor ? 44 : radius)) hits.push({ b, d });
+      }
+      hits.sort((m, n) => m.d - n.d);
+      const budget = anchorBudget(power);
+      for (let i = 0; i < hits.length && i < budget; i++) {
+        hits[i].b.at = clock + hits[i].d * 0.0045;
+      }
+      tone(150, 0.2, "triangle", 0.05);
+    }
+
+    function releasePiece(p, px, py) {
+      if (p.free) return;
+      if (intact(p)) return;
+      p.free = true;
+      const dx = p.x - px, dy = p.y - py;
+      const d = Math.hypot(dx, dy) || 1;
+      p.vx = (dx / d) * (70 + Math.random() * 50);
+      p.vy = (dy / d) * 40 - 90;
+      p.spin = (Math.random() - 0.5) * 4;
+    }
+
+    function stepBreaks(px, py) {
+      for (const b of bonds) {
+        if (b.broken || !b.at || clock < b.at) continue;
+        b.broken = true;
+        const ax = b.a.x, ay = b.a.y;
+        const bx = b.b ? b.b.x : ax;
+        const by = b.b ? b.b.y : ay;
+        const j = (Math.random() - 0.5) * 7;
+        cracks.push({ x1: ax, y1: ay, x2: bx, y2: by, jx: j, jy: -j * 0.6 });
+        tone(880 - Math.min(400, cracks.length * 8), 0.05, "sine", 0.015);
+        if (!b.anchor) {
+          releasePiece(b.a, px, py);
+          if (b.b) releasePiece(b.b, px, py);
+        } else {
+          releasePiece(b.a, px, py);
+        }
+      }
+    }
+
+    function aimVector() {
+      if (!pull) return null;
+      const dx = sling.x - pull.x;
+      const dy = sling.y - pull.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1) return null;
+      const power = Math.min(MAX_PULL, dist);
+      return { x: (dx / dist) * power * SCALE, y: (dy / dist) * power * SCALE, power };
+    }
+
+    function loose() {
+      const v = aimVector();
+      pull = null;
+      if (!v || v.power < MIN_PULL || left <= 0) return;
+      ball = { x: sling.x, y: sling.y, vx: v.x, vy: v.y, power: v.power, done: false };
+      phase = "flying";
+      left -= 1;
+      hintEl.textContent = "";
+      tone(200, 0.09, "triangle", 0.04);
+    }
+
+    function remaining() {
+      return pieces.filter((p) => !p.free).length;
+    }
+
+    function finishShot() {
+      phase = "ready";
+      ball = null;
+      if (remaining() === 0) {
+        phase = "done";
+        hintEl.textContent = "Shattered in " + (SHOTS - left) + (SHOTS - left === 1 ? " shot." : " shots.") + " Click to set another pane.";
+        tone(520, 0.25, "sine", 0.05);
+      } else if (left === 0) {
+        phase = "done";
+        hintEl.textContent = remaining() + " pieces still holding. Click to try another pane.";
+      }
+    }
+
+    function reset() {
+      built = false;
+      left = SHOTS;
+      phase = "ready";
+      pull = null;
+      ball = null;
+      cracks = [];
+      slow = 0;
+      focus = null;
+      hintEl.textContent = "Pull back. Let go. Watch it break, then finish it.";
+      build();
+    }
+
+    function tone(freq, dur, type, gain) {
+      if (!audioCtx) return;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(Math.max(40, freq), audioCtx.currentTime);
+      g.gain.setValueAtTime(gain, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.start();
+      o.stop(audioCtx.currentTime + dur);
+    }
+
+    function ensureAudio() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+    }
+
+    function preview() {
+      const v = aimVector();
+      if (!v || v.power < MIN_PULL) return [];
+      const dots = [];
+      let px = sling.x, py = sling.y, vx = v.x, vy = v.y;
+      const dt = 0.04;
+      for (let i = 0; i < 16; i++) {
+        vy += GRAV * dt;
+        px += vx * dt;
+        py += vy * dt;
+        if (i % 2 === 0) dots.push({ x: px, y: py });
+        if (py > h * 0.86) break;
+      }
+      return dots;
+    }
+
+    function integrate(dt) {
+      const scale = slow > 0 ? 0.22 : 1;
+      const sdt = dt * scale;
+      clock += dt;
+      if (slow > 0) slow -= dt;
+      if (ball && phase === "flying" && !ball.done) {
+        ball.vy += GRAV * sdt;
+        ball.x += ball.vx * sdt;
+        ball.y += ball.vy * sdt;
+        for (const p of pieces) {
+          if (p.free) continue;
+          const v = worldVerts(p);
+          if (pointIn(ball.x, ball.y, v) || Math.hypot(ball.x - p.x, ball.y - p.y) < 16) {
+            ball.done = true;
+            strike(ball.x, ball.y, ball.power);
+            break;
+          }
+        }
+        if (!ball.done && (ball.y > h * 0.9 || ball.x > w + 30 || ball.x < -30)) {
+          ball.done = true;
+          finishShot();
+        }
+      }
+      if (focus) stepBreaks(focus.x, focus.y);
+      for (const p of pieces) {
+        if (!p.free) continue;
+        p.vy += GRAV * sdt;
+        p.x += p.vx * sdt;
+        p.y += p.vy * sdt;
+        p.a += p.spin * sdt;
+        const floor = h * 0.9;
+        const verts = worldVerts(p);
+        const low = Math.max(verts[0].y, verts[1].y, verts[2].y);
+        if (low > floor && p.vy > 0) {
+          p.y -= low - floor;
+          p.vy *= -0.28;
+          p.vx *= 0.7;
+          p.spin *= 0.6;
+        }
+      }
+      const wantZ = slow > 0 ? 2.35 : 1;
+      const wantX = slow > 0 && focus ? focus.x : (frame.x0 + frame.x1) / 2;
+      const wantY = slow > 0 && focus ? focus.y : (frame.y0 + frame.y1) / 2;
+      cam.x += (wantX - cam.x) * 0.18;
+      cam.y += (wantY - cam.y) * 0.18;
+      cam.z += (wantZ - cam.z) * 0.18;
+      if (ball && ball.done && slow <= 0 && phase === "flying") finishShot();
+    }
+
+    function drawWorld() {
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      ctx.scale(cam.z, cam.z);
+      ctx.translate(-cam.x, -cam.y);
+
+      ctx.fillStyle = "#1a1e24";
+      ctx.fillRect(frame.x0 - 14, frame.y0 - 14, frame.x1 - frame.x0 + 28, frame.y1 - frame.y0 + 28);
+      ctx.fillStyle = "rgba(214, 226, 234, 0.42)";
+      ctx.fillRect(frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
+      ctx.fillStyle = "#1a1e24";
+      for (const p of pieces) {
+        if (!p.free) continue;
+        ctx.beginPath();
+        ctx.moveTo(p.rest[0].x, p.rest[0].y);
+        ctx.lineTo(p.rest[1].x, p.rest[1].y);
+        ctx.lineTo(p.rest[2].x, p.rest[2].y);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.strokeStyle = "rgba(255,255,255,0.18)";
+      ctx.lineWidth = 1 / cam.z;
+      ctx.beginPath();
+      ctx.moveTo(frame.x0 + 18, frame.y0 + 10);
+      ctx.lineTo(frame.x1 - 30, frame.y1 - 16);
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(236, 244, 248, 0.92)";
+      ctx.lineWidth = 0.8 / cam.z;
+      ctx.lineCap = "round";
+      for (const c of cracks) {
+        const mx = (c.x1 + c.x2) / 2 + c.jx;
+        const my = (c.y1 + c.y2) / 2 + c.jy;
+        ctx.beginPath();
+        ctx.moveTo(c.x1, c.y1);
+        ctx.lineTo(mx, my);
+        ctx.lineTo(c.x2, c.y2);
+        ctx.stroke();
+      }
+
+      for (const p of pieces) {
+        if (!p.free) continue;
+        const v = worldVerts(p);
+        ctx.beginPath();
+        ctx.moveTo(v[0].x, v[0].y);
+        ctx.lineTo(v[1].x, v[1].y);
+        ctx.lineTo(v[2].x, v[2].y);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(232, 238, 242, 0.55)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.45)";
+        ctx.lineWidth = 1 / cam.z;
+        ctx.stroke();
+      }
+
+      const nock = pull || { x: sling.x - 6, y: sling.y - 4 };
+      ctx.strokeStyle = "#e6e2da";
+      ctx.lineWidth = 1.6 / cam.z;
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(sling.x, sling.y + 46);
+      ctx.lineTo(sling.x, sling.y - 6);
+      ctx.lineTo(sling.x - 26, sling.y - 52);
+      ctx.moveTo(sling.x, sling.y - 6);
+      ctx.lineTo(sling.x + 26, sling.y - 52);
+      ctx.moveTo(sling.x - 26, sling.y - 52);
+      ctx.lineTo(nock.x, nock.y);
+      ctx.lineTo(sling.x + 26, sling.y - 52);
+      ctx.stroke();
+
+      if (phase === "ready") {
+        ctx.fillStyle = "rgba(230, 226, 218, 0.55)";
+        for (const d of preview()) {
+          ctx.beginPath();
+          ctx.arc(d.x, d.y, 1.5 / cam.z, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (ball && !ball.done) {
+        ctx.fillStyle = "#d7dde3";
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, 4.5 / cam.z, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function frameDraw(dt) {
+      integrate(dt);
+      ctx.fillStyle = "#121418";
+      ctx.fillRect(0, 0, w, h);
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, "#191c22");
+      g.addColorStop(1, "#101216");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      drawWorld();
+      shotsEl.textContent = left + (left === 1 ? " shot left" : " shots left");
+    }
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.033, (now - last) / 1000);
+      last = now;
+      frameDraw(dt);
+      requestAnimationFrame(loop);
+    }
+
+    function aimVector() {
+      if (!pull) return null;
+      const dx = sling.x - pull.x;
+      const dy = sling.y - pull.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1) return null;
+      const power = Math.min(MAX_PULL, dist);
+      return { x: (dx / dist) * power * SCALE, y: (dy / dist) * power * SCALE, power };
+    }
+
+    function down(e) {
+      ensureAudio();
+      if (phase === "done") { reset(); return; }
+      if (phase !== "ready" || left <= 0) return;
+      pull = { x: Math.min(sling.x - 10, e.clientX), y: e.clientY };
+    }
+    function move(e) {
+      if (pull && phase === "ready") pull = { x: Math.min(sling.x - 10, e.clientX), y: e.clientY };
+    }
+    function up() {
+      if (pull && phase === "ready") loose();
+    }
+
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("resize", () => {
+      if (phase === "ready" && cracks.length === 0 && left === SHOTS) {
+        built = false;
+        resize();
+      }
+    });
+
+    resize();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
